@@ -1,33 +1,60 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include "uthread/uthread.h"
 #include "uthread/uscheduler.h"
 
-void* uthread_func(void *arg) {
+void *loop_a(void *arg) {
     const char *name = arg;
 
-    for (int i = 0; i < 3; ++i) {
-        printf("%s: %d\n", name, i);
+    for (unsigned i = 0; ; ++i) {
+        printf("%s: iteration %u\n", name, i);
+        sleep(10);
         uthread_yield();
     }
+}
 
+void *loop_b(void *arg) {
+    const char *name = arg;
+
+    for (unsigned i = 0; ; ++i) {
+        printf("%s: iteration %u\n", name, i);
+        sleep(10);
+        uthread_yield();
+    }
+}
+
+void *simple_a(void *arg) {
+    const char *name = arg;
+    printf("%s: done\n", name);
     return NULL;
 }
 
-int main(void) {
-    uthread_t first;
-    uthread_t second;
+void *simple_b(void *arg) {
+    const char *name = arg;
+    printf("%s: done\n", name);
+    return NULL;
+}
 
-    if (uthread_create(&first, uthread_func, "U1") == -1) {
-        perror("uthread_create");
-        return EXIT_FAILURE;
-    }
+/*
+ *  gcc -c -fPIC uthread/uthread.c -o uthread.o
+ *  gcc -c -fPIC uthread/uscheduler.c -o uscheduler.o
+ *  gcc -shared -o libmyuthread.so uscheduler.o uthread.o
+ *  gcc -o thread -L. -lmyuthread main.c
+ *  export LD_LIBRARY_PATH=.
+ *
+ */
 
-    if (uthread_create(&second, uthread_func, "U2") == -1) {
+int main(void){
+    uthread_t a, b, c, d;
+
+    if (uthread_create(&a, loop_a, "U1") == -1 ||
+        uthread_create(&b, loop_b, "U2") == -1 ||
+        uthread_create(&c, simple_a, "U3") == -1 ||
+        uthread_create(&d, simple_b, "U4") == -1) {
         perror("uthread_create");
-        scheduler_run();
-        return EXIT_FAILURE;
+        return 1;
     }
 
     scheduler_run();

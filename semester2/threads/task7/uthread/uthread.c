@@ -7,7 +7,7 @@
 
 #define STACK_SIZE 64 * 1024
 
-void uthread_entry(void) {
+static void uthread_entry(void) {
     uthread_t *thread = scheduler_current();
 
     thread->start_routine(thread->arg);
