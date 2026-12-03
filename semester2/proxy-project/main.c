@@ -3,18 +3,51 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
+#include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 
 #define PROXY_PORT 8080
 #define LOOPBACK_ADDR "127.0.0.1"
+#define REQUEST_MAXSIZE 1024 + 1
 
 typedef struct clientArgs {
     int client_fd;
 } clientArgs_t;
 
 void* worker_func(void* arg) {
+    clientArgs_t* clientArgs = arg;
+
+    char buffer[REQUEST_MAXSIZE];
+    size_t bytes_read = 0;
+
+    while (bytes_read < REQUEST_MAXSIZE - 1) {
+        size_t n = read(clientArgs->client_fd, buffer, REQUEST_MAXSIZE - bytes_read - 1);
+        if (n == 0) {
+            break;
+        }
+
+        buffer[n] = '\0';
+        bytes_read += n;
+
+        char* request_end = strstr(buffer, "\r\n\r\n");
+        if (request_end == NULL) {
+            continue;
+        }
+
+        size_t header_len = (request_end - buffer) + 4;
+        printf("fd=%d: received %zu bytes of header\n", clientArgs->client_fd, header_len);
+        printf("%s\n", buffer);
+
+        // обработка заголовка и дальнейшая отправка запроса от прокси к серверу
+
+        break;
+    }
+
+    close(clientArgs->client_fd);
+    free(clientArgs);
+
     return NULL;
 }
 
