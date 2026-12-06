@@ -12,7 +12,7 @@
 
 #define PROXY_PORT 8080
 #define LOOPBACK_ADDR "127.0.0.1"
-#define HEADER_MAXSIZE 8192
+#define MSG_MAXSIZE 8192
 #define URL_MAXSIZE 1024
 
 typedef struct {
@@ -32,8 +32,8 @@ typedef struct parsed_http_url {
     char target[URL_MAXSIZE + 1];
 } parsed_http_url_t;
 
-size_t read_headers(int fd, char* buffer, size_t max_size, size_t* header_len) {
-    size_t bytes_read = 0;
+int read_headers(int fd, char* buffer, size_t max_size, size_t* header_len) {
+    int bytes_read = 0;
 
     while (bytes_read < max_size) {
         int n = read(fd, buffer + bytes_read, max_size - bytes_read - 1);
@@ -55,14 +55,14 @@ size_t read_headers(int fd, char* buffer, size_t max_size, size_t* header_len) {
     return -1;
 }
 
-int parse_first_line(char *buf, http_request_t *req) {
-    char *end = strstr(buf, "\r\n");
+int parse_first_line(char *buffer, http_request_t *req) {
+    char *end = strstr(buffer, "\r\n");
     if (end == NULL) {
         return -1;
     }
     *end = '\0';
 
-    int fields = sscanf(buf, "%10s %1024s %10s", req->method, req->url, req->version);
+    int fields = sscanf(buffer, "%10s %1024s %10s", req->method, req->url, req->version);
 
     *end = '\r';
 
@@ -83,8 +83,9 @@ int parse_http_url(char* url, parsed_http_url_t* out) {
 
     for (const char *p = start; p < host_end; ++p) {
         if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-              (*p >= '0' && *p <= '9') || *p == '.' || *p == '-'))
+              (*p >= '0' && *p <= '9') || *p == '.' || *p == '-')) {
             return -1;
+        }
     }
 
     int port = 80;
@@ -153,11 +154,11 @@ int connect_to_server(char* host, int port) {
     return server_fd;
 }
 
-int send_all(int fd, const char *buf, size_t len) {
+int send_all(int fd, const char *buffer, size_t len) {
     size_t written_bytes = 0;
 
     while (written_bytes < len) {
-        int n = write(fd, buf + written_bytes, len - written_bytes);
+        int n = write(fd, buffer + written_bytes, len - written_bytes);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
@@ -176,15 +177,38 @@ int send_all(int fd, const char *buf, size_t len) {
     return 0;
 }
 
+int receive_response(int fd, char *buffer, size_t len) {
+    size_t bytes_read = 0;
+
+    while (bytes_read < len) {
+        int n = read(fd, buffer + bytes_read, len - bytes_read);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            perror("read upstream response");
+            return -1;
+        }
+        if (n == 0) {
+            return bytes_read;
+        }
+
+        bytes_read += n;
+    }
+
+    printf("upstream response filled the %zu-byte buffer before EOF\n", len);
+    return -1;
+}
+
 void* worker_func(void* arg) {
     clientArgs_t* clientArgs = arg;
-    char buffer[HEADER_MAXSIZE];
+    char buffer[MSG_MAXSIZE];
     size_t header_len;
     http_request_t req;
     parsed_http_url_t parsed_http_url;
-    char upstream[HEADER_MAXSIZE];
+    char upstream[MSG_MAXSIZE];
 
-    size_t bytes_read = read_headers(clientArgs->client_fd, buffer, HEADER_MAXSIZE, &header_len);
+    int bytes_read = read_headers(clientArgs->client_fd, buffer, MSG_MAXSIZE, &header_len);
     if (bytes_read == -1) {
         perror("read_headers: dont read headers");
         close(clientArgs->client_fd);
@@ -223,6 +247,26 @@ void* worker_func(void* arg) {
         printf("server_fd=%d: queued %d request bytes\n", server_fd, new_request_len);
     }
 
+    int response_len = receive_response(server_fd, buffer, sizeof(buffer));
+    if (response_len < 0) {
+        close(server_fd);
+        close(clientArgs->client_fd);
+        free(clientArgs);
+        return NULL;
+    }
+
+    if (send_all(clientArgs->client_fd, buffer, response_len) < 0) {
+        printf("fd=%d: failed to forward response\n", clientArgs->client_fd);
+        close(server_fd);
+        close(clientArgs->client_fd);
+        free(clientArgs);
+        return NULL;
+    }
+
+    printf("fd=%d: forwarded %d response bytes\n", clientArgs->client_fd, response_len);
+    printf("response buffer: %s\n", buffer);
+
+    printf("Close normally client fd %d and server fd %d\n", clientArgs->client_fd, server_fd);
     close(server_fd);
     close(clientArgs->client_fd);
     free(clientArgs);

@@ -1,11 +1,15 @@
-global cache_storage* st
+global cache_storage* st (мб просто каой-то массив будет)
+// скорее даже статик, чтобы из других файлов до него не достукиваться
 
 init_C_S(&st):
     да просто выделение памяти и т.д.
 
-
 get_cache_answer(запрос):
-    проверием на 
+    проверием на наличие его и отправим это совпадение
+
+add_answer_to_cache(запрос):
+    mutex_lock
+    
 
 
 worker_func(arg):
