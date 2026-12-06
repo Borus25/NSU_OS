@@ -10,6 +10,8 @@
 #include <netdb.h>
 #include <signal.h>
 
+#include "my_cache.h"
+
 #define PROXY_PORT 8080
 #define LOOPBACK_ADDR "127.0.0.1"
 #define MSG_MAXSIZE 8192
@@ -31,6 +33,16 @@ typedef struct parsed_http_url {
     char authority[300];
     char target[URL_MAXSIZE + 1];
 } parsed_http_url_t;
+
+typedef struct {
+    parsed_http_url_t *url;
+    char *cache_key;
+    const char *request;
+    size_t request_len;
+    char *response;
+    size_t response_capacity;
+    int response_len;
+} load_job_t;
 
 int read_headers(int fd, char* buffer, size_t max_size, size_t* header_len) {
     int bytes_read = 0;
@@ -200,13 +212,48 @@ int receive_response(int fd, char *buffer, size_t len) {
     return -1;
 }
 
+void* loader_func(void *arg) {
+    load_job_t *job = arg;
+
+    int server_fd = connect_to_server(job->url->host, job->url->port);
+    if (server_fd < 0) {
+        return NULL;
+    }
+
+    if (send_all(server_fd, job->request, job->request_len) < 0) {
+        close(server_fd);
+        return NULL;
+    }
+
+    int n = receive_response(server_fd, job->response, job->response_capacity);
+    close(server_fd);
+    if (n <= 0) {
+        return NULL;
+    }
+
+    job->response_len = n;
+
+    char* ok = "HTTP/1.0 200 ";
+    size_t len = n;
+
+    if (len < sizeof(ok) - 1 ||
+        memcmp(job->response, ok, sizeof(ok) - 1) != 0)
+        return NULL;
+
+    if (cache_put(job->cache_key, job->response, len) == 1) {
+        printf("cache STORE: %s (%zu bytes)\n", job->cache_key, len);
+    }
+
+    return NULL;
+}
+
 void* worker_func(void* arg) {
     clientArgs_t* clientArgs = arg;
     char buffer[MSG_MAXSIZE];
     size_t header_len;
+    size_t response_len = 0;
     http_request_t req;
     parsed_http_url_t parsed_http_url;
-    char upstream[MSG_MAXSIZE];
 
     int bytes_read = read_headers(clientArgs->client_fd, buffer, MSG_MAXSIZE, &header_len);
     if (bytes_read == -1) {
@@ -230,44 +277,54 @@ void* worker_func(void* arg) {
         return NULL;
     }
 
-    int new_request_len = snprintf(upstream, sizeof(upstream),
+    if (cache_get(req.url, buffer, sizeof(buffer), &response_len) == 1) {
+        printf("fd=%d: cache HIT\n", clientArgs->client_fd);
+    } else {
+        printf("fd=%d: cache MISS\n", clientArgs->client_fd);
+
+        char upstream[MSG_MAXSIZE];
+        int request_len = snprintf(upstream, MSG_MAXSIZE,
             "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n",
-                parsed_http_url.target, parsed_http_url.authority);
+            parsed_http_url.target, parsed_http_url.authority);
 
-    printf("fd=%d: server fd=%s port=%u\n", clientArgs->client_fd, parsed_http_url.host, parsed_http_url.port);
+        load_job_t job = {
+            .url = &parsed_http_url,
+            .cache_key = req.url,
+            .request = upstream,
+            .request_len = (size_t)request_len,
+            .response = buffer,
+            .response_capacity = sizeof(buffer),
+            .response_len = -1,
+        };
 
-    int server_fd = connect_to_server(parsed_http_url.host, parsed_http_url.port);
-    if (server_fd == -1) {
-        close(clientArgs->client_fd);
-        free(clientArgs);
-        return NULL;
-    }
+        pthread_t loader;
+        int err = pthread_create(&loader, NULL, loader_func, &job);
+        if (err != 0) {
+            printf("pthread_create(loader): %s\n", strerror(err));
+            close(clientArgs->client_fd);
+            free(clientArgs);
+        }
 
-    if (send_all(server_fd, upstream, new_request_len) == 0) {
-        printf("server_fd=%d: queued %d request bytes\n", server_fd, new_request_len);
-    }
+        err = pthread_join(loader, NULL);
+        if (err != 0) {
+            printf("pthread_join(loader): %s\n", strerror(err));
+            abort();
+        }
 
-    int response_len = receive_response(server_fd, buffer, sizeof(buffer));
-    if (response_len < 0) {
-        close(server_fd);
-        close(clientArgs->client_fd);
-        free(clientArgs);
-        return NULL;
+        if (job.response_len <= 0) {
+            printf("fd=%d: upstream returned no usable response\n", clientArgs->client_fd);
+            close(clientArgs->client_fd);
+            free(clientArgs);
+        }
+
+        response_len = (size_t)job.response_len;
     }
 
     if (send_all(clientArgs->client_fd, buffer, response_len) < 0) {
         printf("fd=%d: failed to forward response\n", clientArgs->client_fd);
-        close(server_fd);
-        close(clientArgs->client_fd);
-        free(clientArgs);
-        return NULL;
     }
 
-    printf("fd=%d: forwarded %d response bytes\n", clientArgs->client_fd, response_len);
-    printf("response buffer: %s\n", buffer);
-
-    printf("Close normally client fd %d and server fd %d\n", clientArgs->client_fd, server_fd);
-    close(server_fd);
+    printf("Close normally client fd %d\n", clientArgs->client_fd);
     close(clientArgs->client_fd);
     free(clientArgs);
 
@@ -282,6 +339,8 @@ int main() {
         perror("sigaction");
         return 1;
     }
+
+    cache_init();
 
     int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
 
