@@ -14,7 +14,7 @@
 
 #define PROXY_PORT 8080
 #define LOOPBACK_ADDR "127.0.0.1"
-#define MSG_MAXSIZE 8192
+#define MSG_MAXSIZE 33000
 #define URL_MAXSIZE 1024
 
 typedef struct {
@@ -291,7 +291,7 @@ void* worker_func(void* arg) {
             .url = &parsed_http_url,
             .cache_key = req.url,
             .request = upstream,
-            .request_len = (size_t)request_len,
+            .request_len = request_len,
             .response = buffer,
             .response_capacity = sizeof(buffer),
             .response_len = -1,
@@ -303,6 +303,7 @@ void* worker_func(void* arg) {
             printf("pthread_create(loader): %s\n", strerror(err));
             close(clientArgs->client_fd);
             free(clientArgs);
+            return NULL;
         }
 
         err = pthread_join(loader, NULL);
@@ -315,9 +316,10 @@ void* worker_func(void* arg) {
             printf("fd=%d: upstream returned no usable response\n", clientArgs->client_fd);
             close(clientArgs->client_fd);
             free(clientArgs);
+            return NULL;
         }
 
-        response_len = (size_t)job.response_len;
+        response_len = job.response_len;
     }
 
     if (send_all(clientArgs->client_fd, buffer, response_len) < 0) {
