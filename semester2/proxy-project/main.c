@@ -264,7 +264,7 @@ void* worker_func(void* arg) {
     }
 
     if (parse_first_line(buffer, &req) < 0) {
-        fprintf(stderr, "fd=%d: unsupported or malformed request line\n", clientArgs->client_fd);
+        printf("fd=%d: unsupported or malformed request line\n", clientArgs->client_fd);
         close(clientArgs->client_fd);
         free(clientArgs);
         return NULL;
