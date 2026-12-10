@@ -4,7 +4,11 @@ int init(SyncPrimitive *sp) {
     return pthread_rwlock_init(&sp->lock_rw, NULL);
 }
 
-int lock(SyncPrimitive *sp) {
+int lock(SyncPrimitive *sp, int is_read) {
+    if (is_read) {
+        return pthread_rwlock_rdlock(&sp->lock_rw);
+    }
+
     return pthread_rwlock_wrlock(&sp->lock_rw);
 }
 

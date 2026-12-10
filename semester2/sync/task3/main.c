@@ -53,8 +53,6 @@ double cpu_diff(struct timeval end, struct timeval begin) {
 }
 
 void *count_monitor(void *arg) {
-    (void)arg;
-
     struct timespec start, prev, now;
     struct rusage ru_start, ru_prev, ru_now;
 
@@ -173,7 +171,7 @@ void update_counter(Node_t *curr, Node_t *next, int* counter, enum ScanType type
 }
 
 void* scan_pairs(void* args) {
-    ScanArgs_t* scan_args = (ScanArgs_t*) args;
+    ScanArgs_t* scan_args = args;
 
     int* counter;
     char *name_type;
@@ -193,12 +191,12 @@ void* scan_pairs(void* args) {
     for (;;) {
         int pairs = 0;
 
-        lock(&current->sync);
+        lock(&current->sync, LOCK_READ);
 
         while (current->next != NULL) {
             Node_t *next = current->next;
 
-            lock(&next->sync);
+            lock(&next->sync, LOCK_READ);
             update_counter(current, next, &pairs, scan_args->type);
             unlock(&current->sync);
 
@@ -227,7 +225,7 @@ typedef struct SwapArgs {
 } SwapArgs_t;
 
 void *swap_pairs(void *arg) {
-    const SwapArgs_t *args = arg;
+    SwapArgs_t *args = arg;
     LinkedList *q = args->q;
     unsigned int seed = args->seed;
     int id = args->id;
@@ -237,23 +235,26 @@ void *swap_pairs(void *arg) {
     }
 
     for (;;) {
-        /* Индекс prev: от 0 до n - 3. */
         int steps = (int)(rand_r(&seed) % (unsigned int)(args->n - 2));
 
         Node_t *prev = q->head;
-        lock(&prev->sync);
+        lock(&prev->sync, steps == 0 ? LOCK_WRITE : LOCK_READ);
 
-        /* Идём к prev: следующий замок берём до отпускания текущего. */
         while (steps > 0) {
             Node_t *next = prev->next;
             if (next == NULL) {
                 break;
             }
 
-            lock(&next->sync);
+            lock(&next->sync, steps == 1 ? LOCK_WRITE : LOCK_READ);
             unlock(&prev->sync);
             prev = next;
             --steps;
+        }
+
+        if (steps != 0) {
+            unlock(&prev->sync);
+            continue;
         }
 
         Node_t *a = prev->next;
@@ -261,7 +262,7 @@ void *swap_pairs(void *arg) {
             unlock(&prev->sync);
             continue;
         }
-        lock(&a->sync);
+        lock(&a->sync, LOCK_WRITE);
 
         Node_t *b = a->next;
         if (b == NULL) {
@@ -269,11 +270,10 @@ void *swap_pairs(void *arg) {
             unlock(&prev->sync);
             continue;
         }
-        lock(&b->sync);
+        lock(&b->sync, LOCK_WRITE);
 
         int swapped = strlen(a->str) > strlen(b->str);
         if (swapped) {
-            /* prev → a → b → rest  превращается в  prev → b → a → rest */
             a->next = b->next;
             b->next = a;
             prev->next = b;
@@ -328,7 +328,7 @@ int main(void) {
     for (int i = 0; i < 3; ++i) {
         swap_args[i].q = q;
         swap_args[i].n = n;
-        swap_args[i].seed = time(NULL);
+        swap_args[i].seed = 62u + (unsigned int)i;
         swap_args[i].id = i;
 
         pthread_create(&threads_for_swap[i], NULL, swap_pairs, &swap_args[i]);

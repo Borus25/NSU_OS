@@ -4,7 +4,7 @@ int init(SyncPrimitive *sp) {
     return pthread_spin_init(&sp->lock_sp, 0);
 }
 
-int lock(SyncPrimitive *sp) {
+int lock(SyncPrimitive *sp, int is_read) {
     return pthread_spin_lock(&sp->lock_sp);
 }
 

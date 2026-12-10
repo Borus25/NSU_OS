@@ -1,5 +1,11 @@
 #pragma once
+
 #include <pthread.h>
+
+enum {
+    LOCK_WRITE = 0,
+    LOCK_READ  = 1
+};
 
 typedef struct SyncPrimitive {
     pthread_spinlock_t lock_sp;
@@ -8,8 +14,6 @@ typedef struct SyncPrimitive {
 } SyncPrimitive;
 
 int init(SyncPrimitive *sp);
-int lock(SyncPrimitive *sp);
+int lock(SyncPrimitive *sp, int is_read);
 int unlock(SyncPrimitive *sp);
 int destroy(SyncPrimitive *sp);
-
-
