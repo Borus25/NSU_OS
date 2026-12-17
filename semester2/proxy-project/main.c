@@ -236,9 +236,9 @@ void* loader_func(void *arg) {
     char* ok = "HTTP/1.0 200 ";
     size_t len = n;
 
-    if (len < sizeof(ok) - 1 ||
-        memcmp(job->response, ok, sizeof(ok) - 1) != 0)
+    if (len < sizeof(ok) - 1 || memcmp(job->response, ok, sizeof(ok) - 1) != 0) {
         return NULL;
+    }
 
     if (cache_put(job->cache_key, job->response, len) == 1) {
         printf("cache STORE: %s (%zu bytes)\n", job->cache_key, len);
@@ -249,15 +249,18 @@ void* loader_func(void *arg) {
 
 void* worker_func(void* arg) {
     clientArgs_t* clientArgs = arg;
-    char buffer[MSG_MAXSIZE];
+    size_t capacity = MSG_MAXSIZE;
+    char *buffer = malloc(capacity);
+    char *upstream;
     size_t header_len;
     size_t response_len = 0;
     http_request_t req;
     parsed_http_url_t parsed_http_url;
 
-    int bytes_read = read_headers(clientArgs->client_fd, buffer, MSG_MAXSIZE, &header_len);
+    int bytes_read = read_headers(clientArgs->client_fd, buffer, capacity, &header_len);
     if (bytes_read == -1) {
         perror("read_headers: dont read headers");
+        free(buffer);
         close(clientArgs->client_fd);
         free(clientArgs);
         return NULL;
@@ -265,6 +268,7 @@ void* worker_func(void* arg) {
 
     if (parse_first_line(buffer, &req) < 0) {
         printf("fd=%d: unsupported or malformed request line\n", clientArgs->client_fd);
+        free(buffer);
         close(clientArgs->client_fd);
         free(clientArgs);
         return NULL;
@@ -272,18 +276,26 @@ void* worker_func(void* arg) {
 
     if (parse_http_url(req.url, &parsed_http_url) < 0) {
         printf("fd=%d: unsupported URL: %s\n", clientArgs->client_fd, req.url);
+        free(buffer);
         close(clientArgs->client_fd);
         free(clientArgs);
         return NULL;
     }
 
-    if (cache_get(req.url, buffer, sizeof(buffer), &response_len) == 1) {
+    if (cache_get(req.url, buffer, capacity, &response_len) == 1) {
         printf("fd=%d: cache HIT\n", clientArgs->client_fd);
     } else {
         printf("fd=%d: cache MISS\n", clientArgs->client_fd);
 
-        char upstream[MSG_MAXSIZE];
-        int request_len = snprintf(upstream, MSG_MAXSIZE,
+        upstream = malloc(capacity);
+        if (upstream == NULL) {
+            perror("malloc upstream");
+            free(upstream);
+            free(buffer);
+            return NULL;
+        }
+
+        int request_len = snprintf(upstream, capacity,
             "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n",
             parsed_http_url.target, parsed_http_url.authority);
 
@@ -293,7 +305,7 @@ void* worker_func(void* arg) {
             .request = upstream,
             .request_len = request_len,
             .response = buffer,
-            .response_capacity = sizeof(buffer),
+            .response_capacity = capacity,
             .response_len = -1,
         };
 
@@ -301,6 +313,7 @@ void* worker_func(void* arg) {
         int err = pthread_create(&loader, NULL, loader_func, &job);
         if (err != 0) {
             printf("pthread_create(loader): %s\n", strerror(err));
+            free(buffer);
             close(clientArgs->client_fd);
             free(clientArgs);
             return NULL;
@@ -312,8 +325,11 @@ void* worker_func(void* arg) {
             abort();
         }
 
+        free(upstream);
+
         if (job.response_len <= 0) {
             printf("fd=%d: upstream returned no usable response\n", clientArgs->client_fd);
+            free(buffer);
             close(clientArgs->client_fd);
             free(clientArgs);
             return NULL;
@@ -327,6 +343,7 @@ void* worker_func(void* arg) {
     }
 
     printf("Close normally client fd %d\n", clientArgs->client_fd);
+    free(buffer);
     close(clientArgs->client_fd);
     free(clientArgs);
 

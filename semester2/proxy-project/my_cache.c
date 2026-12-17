@@ -1,6 +1,7 @@
 #include "my_cache.h"
 
 #include <pthread.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CACHE_ENTRY_COUNT 16
@@ -13,12 +14,25 @@ typedef struct {
     char response[CACHE_RESPONSE_CAPACITY];
 } cache_entry_t;
 
-static cache_entry_t entries[CACHE_ENTRY_COUNT];
+static cache_entry_t* entries;
 static size_t next_slot;
 static pthread_mutex_t cache_mutex;
 
 int cache_init() {
-    return pthread_mutex_init(&cache_mutex, NULL);
+    entries = calloc(CACHE_ENTRY_COUNT, sizeof(cache_entry_t));
+    if (entries == NULL) {
+        return 1;
+    }
+
+    int err = pthread_mutex_init(&cache_mutex, NULL);
+    if (err != 0) {
+        free(entries);
+        return err;
+    }
+
+    next_slot = 0;
+
+    return 0;
 }
 
 cache_entry_t* find_entry(char *url) {
