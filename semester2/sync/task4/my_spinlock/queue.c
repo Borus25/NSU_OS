@@ -11,13 +11,65 @@
 void *qmonitor(void *arg) {
 	queue_t *q = arg;
 
-    printf("qmonitor: [%d %d %d]\n", getpid(), getppid(), gettid());
+	struct timespec start, prev, now;
+	struct rusage ru_start, ru_prev, ru_now;
 
-    for (;;) {
-        sleep(1);
+	printf("qmonitor: [%d %d %d]\n", getpid(), getppid(), gettid());
 
-        queue_print_stats(q);
-    }
+	if (clock_gettime(CLOCK_MONOTONIC, &start) == -1) {
+		perror("clock_gettime");
+		return NULL;
+	}
+	if (getrusage(RUSAGE_SELF, &ru_start) == -1) {
+		perror("getrusage");
+		return NULL;
+	}
+
+	prev = start;
+	ru_prev = ru_start;
+
+	for (;;) {
+		sleep(1);
+
+		if (clock_gettime(CLOCK_MONOTONIC, &now) == -1) {
+			perror("clock_gettime");
+			return NULL;
+		}
+		if (getrusage(RUSAGE_SELF, &ru_now) == -1) {
+			perror("getrusage");
+			return NULL;
+		}
+
+		double dt = (now.tv_sec - prev.tv_sec) + (now.tv_nsec - prev.tv_nsec) / 1e9;
+
+		double elapsed = (now.tv_sec - start.tv_sec) + (now.tv_nsec - start.tv_nsec) / 1e9;
+
+		double user = (ru_now.ru_utime.tv_sec - ru_prev.ru_utime.tv_sec)
+					+ (ru_now.ru_utime.tv_usec - ru_prev.ru_utime.tv_usec) / 1e6;
+
+		double sys = (ru_now.ru_stime.tv_sec - ru_prev.ru_stime.tv_sec)
+				   + (ru_now.ru_stime.tv_usec - ru_prev.ru_stime.tv_usec) / 1e6;
+
+		double user_total = (ru_now.ru_utime.tv_sec - ru_start.ru_utime.tv_sec)
+						  + (ru_now.ru_utime.tv_usec - ru_start.ru_utime.tv_usec) / 1e6;
+
+		double sys_total = (ru_now.ru_stime.tv_sec - ru_start.ru_stime.tv_sec)
+						 + (ru_now.ru_stime.tv_usec - ru_start.ru_stime.tv_usec) / 1e6;
+
+		printf("perf: elapsed=%.3fs interval=%.3fs "
+			   "user=%.6fs sys=%.6fs cpu=%.1f%% "
+			   "user_total=%.6fs sys_total=%.6fs cpu_avg=%.1f%%\n",
+			   elapsed, dt, user, sys, 100.0 * (user + sys) / dt,
+			   user_total, sys_total, 100.0 * (user_total + sys_total) / elapsed);
+
+		queue_print_stats(q);
+		fflush(stdout);
+
+		prev = now;
+		ru_prev = ru_now;
+	}
+
+	return NULL;
 }
 
 queue_t* queue_init(int max_count) {
@@ -142,19 +194,5 @@ int queue_get(queue_t *q, int *val) {
 }
 
 void queue_print_stats(queue_t *q) {
-	myspinlock_lock(&q->spinlock);
-
-	int count = q->count;
-	long add_attempts = q->add_attempts;
-	long get_attempts = q->get_attempts;
-	long add_count = q->add_count;
-	long get_count = q->get_count;
-
-	myspinlock_unlock(&q->spinlock);
-
-	printf("queue stats: current size %d; attempts: (%ld %ld %ld); counts (%ld %ld %ld)\n",
-		   count,
-		   add_attempts, get_attempts, add_attempts - get_attempts,
-		   add_count, get_count, add_count -get_count);
 }
 

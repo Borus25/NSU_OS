@@ -52,61 +52,6 @@ double cpu_diff(struct timeval end, struct timeval begin) {
          + (end.tv_usec - begin.tv_usec) / 1e6;
 }
 
-void *count_monitor(void *arg) {
-    struct timespec start, prev, now;
-    struct rusage ru_start, ru_prev, ru_now;
-
-    if (clock_gettime(CLOCK_MONOTONIC, &start) == -1) {
-        perror("clock_gettime");
-        return NULL;
-    }
-    if (getrusage(RUSAGE_SELF, &ru_start) == -1) {
-        perror("getrusage");
-        return NULL;
-    }
-
-    prev = start;
-    ru_prev = ru_start;
-
-    for (;;) {
-        sleep(1);
-
-        if (clock_gettime(CLOCK_MONOTONIC, &now) == -1) {
-            perror("clock_gettime");
-            return NULL;
-        }
-        if (getrusage(RUSAGE_SELF, &ru_now) == -1) {
-            perror("getrusage");
-            return NULL;
-        }
-
-        double dt = wall_diff(now, prev);
-        double elapsed = wall_diff(now, start);
-        if (dt <= 0.0) {
-            continue;
-        }
-
-        double user = cpu_diff(ru_now.ru_utime, ru_prev.ru_utime);
-        double sys  = cpu_diff(ru_now.ru_stime, ru_prev.ru_stime);
-
-        double user_total = cpu_diff(ru_now.ru_utime, ru_start.ru_utime);
-        double sys_total  = cpu_diff(ru_now.ru_stime, ru_start.ru_stime);
-
-        printf("PERF: elapsed=%.3fs interval=%.3fs "
-               "user=%.6fs sys=%.6fs cpu=%.1f%% "
-               "user_total=%.6fs sys_total=%.6fs cpu_avg=%.1f%%\n",
-               elapsed, dt, user, sys, 100.0 * (user + sys) / dt,
-               user_total, sys_total,
-               100.0 * (user_total + sys_total) / elapsed);
-
-        print_stats();
-        fflush(stdout);
-
-        prev = now;
-        ru_prev = ru_now;
-    }
-}
-
 enum ScanType {
     ASCENDING,
     DESCENDING,
@@ -315,8 +260,8 @@ int main(void) {
         scan_args[i].type = i == 0 ? ASCENDING : i == 1 ? DESCENDING : EQUAL;
     }
 
-    pthread_t monitor_thread;
-    pthread_create(&monitor_thread, NULL, count_monitor, NULL);
+    // pthread_t monitor_thread;
+    // pthread_create(&monitor_thread, NULL, count_monitor, NULL);
 
     pthread_t threads_for_scan[3];
     for (int i = 0; i < 3; ++i) {
